@@ -34,10 +34,18 @@ std::vector<Event> events; size_t nextEvent=0;
 bool diagnostics=false;HANDLE trace=INVALID_HANDLE_VALUE;uint32_t tracedTick=UINT32_MAX;
 struct ReplayHeader { uint32_t magic=0x4e435250, version=ReplayProtocol; Settings settings; uint64_t digest=0; uint32_t count=0,endTick=0; };
 using Callback=int64_t(*)(void*);
-Callback originalInit{}, originalUpdate{}, originalPlayer{}, originalEnemy{}, originalSupervisor{}, originalResultInit{};
+Callback originalSupervisor{}, originalResultInit{};
 using EclCallback=int64_t(*)(void*,void*);
-EclCallback originalEcl{};
-using VoidEcl=void(*)(void*,void*); VoidEcl originalFinal{};
+using VoidEcl=void(*)(void*,void*);
+struct SimulationCallbacks {
+    Callback init{}, update{}, player{}, enemy{};
+    EclCallback ecl{};
+    VoidEcl finalPhase{};
+};
+SimulationCallbacks currentCallbacks, replayCallbacks10F;
+const SimulationCallbacks& callbacks() {
+    return Rva::UsesReplaySimulation10F(imageBase) ? replayCallbacks10F : currentCallbacks;
+}
 using FileWriter=void(*)(const char*,void*,size_t);FileWriter originalWrite{};
 template<class T> T& mem(uintptr_t rva) { return *reinterpret_cast<T*>(base+rva); }
 template<class T> T& field(void* p,size_t offset) { return *reinterpret_cast<T*>(static_cast<char*>(p)+offset); }
@@ -45,7 +53,7 @@ void pausePracticeBgm() {
     pausedBgm=-1;
     int handle=mem<int>(Rva::BgmHandle);
     // Match native GameUpdate: StopSound(handle, 0) preserves the cursor.
-    if(!mem<uint8_t>(Rva::SpellPractice) && handle!=-1 &&
+    if(!mem<uint8_t>(Simulation().SpellPractice) && handle!=-1 &&
        reinterpret_cast<int(*)(int,int)>(base+Rva::StopSound)(handle,0)==0)pausedBgm=handle;
 }
 void resumePracticeBgm() {
@@ -94,7 +102,7 @@ bool readFile(const std::string& name,std::vector<uint8_t>& out,size_t limit) {
     CloseHandle(f);return ok;
 }
 bool loadReplay() {
-    const char* name=reinterpret_cast<const char*>(base+Rva::ReplayPath);
+    const char* name=reinterpret_cast<const char*>(base+Simulation().ReplayPath);
     if(strnlen_s(name,260)==260)return false;
     std::vector<uint8_t> sidecar,raw;
     if(!readFile(std::string(name)+".thprac-nc",sidecar,16*1024*1024)||sidecar.size()<sizeof(ReplayHeader))return false;
@@ -162,8 +170,8 @@ int64_t supervisor(void* p){
     sync();
     // Retry temporarily sets nextState to zero before registering GameInit.
     // Remember ownership before the native teardown consumes that transition.
-    if(active && field<int>(p,0x428)==2 && field<int>(p,0x42c)==12)retryPending=true;
-    bool inPractice=active && field<int>(p,0x428)==2 && field<int>(p,0x42c)==2;
+    if(active && mem<int>(Rva::CurrentState)==2 && mem<int>(Rva::NextState)==12)retryPending=true;
+    bool inPractice=active && mem<int>(Rva::CurrentState)==2 && mem<int>(Rva::NextState)==2;
     if(inPractice){
         hotkeys();
         if(!speedOwned){originalFps=mem<double>(Rva::Fps);speedOwned=true;}
@@ -172,38 +180,38 @@ int64_t supervisor(void* p){
     return originalSupervisor(p);
 }
 void resources() {
-    mem<int8_t>(Rva::Lives)=int8_t(config.lives);mem<int8_t>(Rva::Bombs)=int8_t(config.bombs);
-    mem<int16_t>(Rva::Power)=int16_t(config.power);
-    mem<uint64_t>(Rva::DisplayScore)=mem<uint64_t>(Rva::Score)=config.score;
-    mem<int32_t>(Rva::Graze)=mem<int32_t>(Rva::StageGraze)=config.graze;
-    mem<uint16_t>(Rva::Point)=mem<uint16_t>(Rva::StagePoint)=uint16_t(config.point);
-    if(config.flags&CustomRank)mem<int>(Rva::Rank)=config.rank;
+    mem<int8_t>(Simulation().Lives)=int8_t(config.lives);mem<int8_t>(Simulation().Bombs)=int8_t(config.bombs);
+    mem<int16_t>(Simulation().Power)=int16_t(config.power);
+    mem<uint64_t>(Simulation().DisplayScore)=mem<uint64_t>(Simulation().Score)=config.score;
+    mem<int32_t>(Simulation().Graze)=mem<int32_t>(Simulation().StageGraze)=config.graze;
+    mem<uint16_t>(Simulation().Point)=mem<uint16_t>(Simulation().StagePoint)=uint16_t(config.point);
+    if(config.flags&CustomRank)mem<int>(Simulation().Rank)=config.rank;
     int extensions=0; while(extensions<5 && config.score>=mem<uint32_t>(Rva::ExtendScores+4*extensions))++extensions;
-    mem<uint8_t>(Rva::Extends)=uint8_t(extensions);
+    mem<uint8_t>(Simulation().Extends)=uint8_t(extensions);
 }
 void restoreResourceLocks() {
-    if(resourceLocks&InfiniteLives)mem<int8_t>(Rva::Lives)=int8_t(lockedLives);
-    if(resourceLocks&InfiniteBombs)mem<int8_t>(Rva::Bombs)=int8_t(lockedBombs);
-    if(resourceLocks&InfinitePower)mem<int16_t>(Rva::Power)=int16_t(lockedPower);
+    if(resourceLocks&InfiniteLives)mem<int8_t>(Simulation().Lives)=int8_t(lockedLives);
+    if(resourceLocks&InfiniteBombs)mem<int8_t>(Simulation().Bombs)=int8_t(lockedBombs);
+    if(resourceLocks&InfinitePower)mem<int16_t>(Simulation().Power)=int16_t(lockedPower);
 }
 void updateResourceLocks() {
     uint32_t next=active&&config.enabled?config.flags&(InfiniteLives|InfiniteBombs|InfinitePower):0;
     uint32_t rising=next&~resourceLocks;
-    if(rising&InfiniteLives)lockedLives=mem<int8_t>(Rva::Lives);
-    if(rising&InfiniteBombs)lockedBombs=mem<int8_t>(Rva::Bombs);
-    if(rising&InfinitePower)lockedPower=mem<int16_t>(Rva::Power);
+    if(rising&InfiniteLives)lockedLives=mem<int8_t>(Simulation().Lives);
+    if(rising&InfiniteBombs)lockedBombs=mem<int8_t>(Simulation().Bombs);
+    if(rising&InfinitePower)lockedPower=mem<int16_t>(Simulation().Power);
     resourceLocks=next;restoreResourceLocks();
 }
 void skipStageIntroduction() {
     if(config.section==0 && config.frame==0)return;
-    auto gui=mem<void*>(Rva::Gui);
+    auto gui=mem<void*>(Simulation().Gui);
     if(gui){
         // The native Spell Practice initializer hides this same stage-name VM.
         auto title=static_cast<char*>(gui)+0x960;
         field<uint32_t>(title,0xc4)&=~1u;
         field<uintptr_t>(title,0xf0)=field<uintptr_t>(title,0xf8)=0;
     }
-    auto playerObject=reinterpret_cast<void*>(base+Rva::Player);
+    auto playerObject=reinterpret_cast<void*>(base+Simulation().Player);
     // At GameInit the player is still in state 1 (birth). Its first update
     // would enter state 3 with 240 invulnerability frames. Skip that transition.
     field<uint8_t>(playerObject,0x7898)=0;
@@ -214,11 +222,11 @@ void skipStageIntroduction() {
     field<float>(playerObject,0x79ac)=field<float>(playerObject,0x79b0)=1.0f;
 }
 int64_t init(void* p) {
-    sync();playback=mem<uint8_t>(Rva::Replay)!=0;resourceLocks=0;
+    sync();playback=mem<uint8_t>(Simulation().Replay)!=0;resourceLocks=0;
     bool vanillaRetry=!playback && retryPending && !requested.enabled;
     if(playback)active=loadReplay();
     else {
-        bool owned=retryPending || (armed && mem<uint8_t>(Rva::Practice) && !mem<uint8_t>(Rva::SpellPractice));
+        bool owned=retryPending || (armed && mem<uint8_t>(Simulation().Practice) && !mem<uint8_t>(Simulation().SpellPractice));
         if(owned)config=requested;
         active=owned && requested.enabled;
         events.clear();nextEvent=0;
@@ -226,18 +234,18 @@ int64_t init(void* p) {
     armed=false;retryPending=false;practicePaused=false;pausedBgm=-1;ClosePause();
     initialConfig=config;simulationTick=0;restartSeen=requested.restart;
     if(active || vanillaRetry) {
-        mem<int>(Rva::Stage)=config.stage-1;
-        mem<int>(Rva::Difficulty)=config.stage==7?4:std::min(config.difficulty,3);
-        mem<uint8_t>(Rva::Character)=uint8_t(config.shot/2);mem<uint8_t>(Rva::Shot)=uint8_t(config.shot%2);
-        mem<uint8_t>(Rva::Practice)=1;
-        mem<uint8_t>(Rva::SpellPractice)=0;
+        mem<int>(Simulation().Stage)=config.stage-1;
+        mem<int>(Simulation().Difficulty)=config.stage==7?4:std::min(config.difficulty,3);
+        mem<uint8_t>(Simulation().Character)=uint8_t(config.shot/2);mem<uint8_t>(Simulation().Shot)=uint8_t(config.shot%2);
+        mem<uint8_t>(Simulation().Practice)=1;
+        mem<uint8_t>(Simulation().SpellPractice)=0;
 
     }
     initializingPractice=active;
-    auto result=originalInit(p);
+    auto result=callbacks().init(p);
     initializingPractice=false;
     if(active && result==0) {
-        if(!(config.flags&CustomRank))config.rank=mem<int>(Rva::Rank);
+        if(!(config.flags&CustomRank))config.rank=mem<int>(Simulation().Rank);
         initialConfig=config;
         resources();
         thPracParam.stage=config.stage-1;thPracParam.section=config.section;thPracParam.frame=config.frame;
@@ -249,7 +257,7 @@ int64_t init(void* p) {
         updateResourceLocks();
         if(active && EclNeedsBossAssets()) {
             using LoadAnm=int64_t(*)(void*,int,const char*,int);
-            auto load=reinterpret_cast<LoadAnm>(base+Rva::LoadAnm);
+            auto load=reinterpret_cast<LoadAnm>(base+Simulation().LoadAnm);
             if(config.stage==6)load(nullptr,11,"data/eff06.anm",0x2d3);
             if(config.stage==7){load(nullptr,11,"data/eff07.anm",0x2d3);load(nullptr,18,"data/face12c.anm",0x4c6);}
         }
@@ -262,11 +270,11 @@ int64_t init(void* p) {
     sync();return result;
 }
 int64_t ecl(void* manager,void* enemyObject) {
-    if(!(active&&config.enabled&&config.fakeShot>=0))return originalEcl(manager,enemyObject);
-    auto character=mem<uint8_t>(Rva::Character),shot=mem<uint8_t>(Rva::Shot);
-    mem<uint8_t>(Rva::Character)=uint8_t(config.fakeShot/2);mem<uint8_t>(Rva::Shot)=uint8_t(config.fakeShot%2);
-    auto result=originalEcl(manager,enemyObject);
-    mem<uint8_t>(Rva::Character)=character;mem<uint8_t>(Rva::Shot)=shot;return result;
+    if(!(active&&config.enabled&&config.fakeShot>=0))return callbacks().ecl(manager,enemyObject);
+    auto character=mem<uint8_t>(Simulation().Character),shot=mem<uint8_t>(Simulation().Shot);
+    mem<uint8_t>(Simulation().Character)=uint8_t(config.fakeShot/2);mem<uint8_t>(Simulation().Shot)=uint8_t(config.fakeShot%2);
+    auto result=callbacks().ecl(manager,enemyObject);
+    mem<uint8_t>(Simulation().Character)=character;mem<uint8_t>(Simulation().Shot)=shot;return result;
 }
 void selectParameters() {
     Settings selected{};selected.enabled=thPracParam.mode;selected.stage=thPracParam.stage+1;
@@ -300,7 +308,7 @@ int64_t update(void* p) {
             resumePracticeBgm();
             restartSeen=requested.restart;
             retryPending=true;
-            mem<uint8_t>(Rva::KeepBgm)=uint8_t((config.flags&KeepBgm)&&requested.stage==config.stage&&bossBgm(config)==bossBgm(requested));
+            mem<uint8_t>(Simulation().KeepBgm)=uint8_t((config.flags&KeepBgm)&&requested.stage==config.stage&&bossBgm(config)==bossBgm(requested));
             // The native state machine handles teardown/recreation, including all callbacks.
             mem<int>(Rva::NextState)=12; // Native retry path; 3 is next-stage and reuses unloaded ANMs.
             return 3;
@@ -308,7 +316,7 @@ int64_t update(void* p) {
     }
     updateResourceLocks();
     if(active && !playback && mem<int>(Rva::NextState)==2) {
-        if(!practicePaused && !mem<uint8_t>(Rva::Paused) && !mem<uint8_t>(Rva::GameOver) &&
+        if(!practicePaused && !mem<uint8_t>(Simulation().Paused) && !mem<uint8_t>(Simulation().GameOver) &&
            ((mem<uint16_t>(Rva::Input)&0x400) && !(mem<uint16_t>(Rva::PreviousInput)&0x400))) {
             practicePaused=true;pausePracticeBgm();OpenPause();
         }
@@ -323,20 +331,20 @@ int64_t update(void* p) {
             } else {
                 // Keep native render preparation, and stop the update chain just
                 // as the game's pause path does. Its menu state stays untouched.
-                auto paused=mem<uint8_t>(Rva::Paused);
-                mem<uint8_t>(Rva::Paused)=1;
-                auto result=originalUpdate(p);
-                mem<uint8_t>(Rva::Paused)=paused;
+                auto paused=mem<uint8_t>(Simulation().Paused);
+                mem<uint8_t>(Simulation().Paused)=1;
+                auto result=callbacks().update(p);
+                mem<uint8_t>(Simulation().Paused)=paused;
                 return result;
             }
         }
     }
-    auto result=originalUpdate(p);
-    status.stage=mem<int>(Rva::Stage);status.difficulty=mem<int>(Rva::Difficulty);status.frame=mem<int>(Rva::TimelineFrame);
-    status.lives=mem<int8_t>(Rva::Lives);status.bombs=mem<int8_t>(Rva::Bombs);status.power=mem<int16_t>(Rva::Power);
-    status.rank=mem<int>(Rva::Rank);status.score=mem<uint64_t>(Rva::Score);
+    auto result=callbacks().update(p);
+    status.stage=mem<int>(Simulation().Stage);status.difficulty=mem<int>(Simulation().Difficulty);status.frame=mem<int>(Simulation().TimelineFrame);
+    status.lives=mem<int8_t>(Simulation().Lives);status.bombs=mem<int8_t>(Simulation().Bombs);status.power=mem<int16_t>(Simulation().Power);
+    status.rank=mem<int>(Simulation().Rank);status.score=mem<uint64_t>(Simulation().Score);
     status.flags=active?config.flags:0;
-    status.misses=mem<int>(Rva::Misses);status.bombsUsed=mem<int>(Rva::BombsUsed);
+    status.misses=mem<int>(Simulation().Misses);status.bombsUsed=mem<int>(Simulation().BombsUsed);
     return result;
 }
 int64_t player(void* p) {
@@ -344,21 +352,21 @@ int64_t player(void* p) {
     if(enabled&&(config.flags&Invincible) && (field<uint8_t>(p,0x7898)==0||field<uint8_t>(p,0x7898)==3)) {
         field<uint8_t>(p,0x7898)=3;field<int>(p,0x7858)=2;
     }
-    if(enabled&&(config.flags&AutoBomb)&&field<uint8_t>(p,0x7898)==2&&mem<int8_t>(Rva::Bombs)>0) {
-        mem<uint16_t>(Rva::Input)|=2;mem<uint16_t>(Rva::PreviousInput)&=~2;
+    if(enabled&&(config.flags&AutoBomb)&&field<uint8_t>(p,0x7898)==2&&mem<int8_t>(Simulation().Bombs)>0) {
+        mem<uint16_t>(Simulation().PlayerInput)|=2;mem<uint16_t>(Simulation().PreviousPlayerInput)&=~2;
     }
     // Let a locked last life take the normal miss/respawn path, without letting
     // the native zero-life branch end the practice. Restore before HUD draw.
-    if((resourceLocks&InfiniteLives)&&lockedLives==0)mem<int8_t>(Rva::Lives)=1;
-    auto result=originalPlayer(p);
+    if((resourceLocks&InfiniteLives)&&lockedLives==0)mem<int8_t>(Simulation().Lives)=1;
+    auto result=callbacks().player(p);
     restoreResourceLocks();
     return result;
 }
 int64_t enemy(void* p) {
     // Timer locking is applied around the actual enemy callback, on the game thread.
-    int timers[256]{};int timelineBefore=mem<int>(Rva::TimelineFrame);bool locked=active&&config.enabled&&(config.flags&TimeLock);
+    int timers[256]{};int timelineBefore=mem<int>(Simulation().TimelineFrame);bool locked=active&&config.enabled&&(config.flags&TimeLock);
     if(locked)for(int i=0;i<256;i++)timers[i]=field<int>(p,8+i*0x10b0+4);
-    auto result=originalEnemy(p);
+    auto result=callbacks().enemy(p);
     if(locked)for(int i=0;i<256;i++) {
         auto off=8+i*0x10b0;
         if(field<uint8_t>(p,off+0xbc)&0x80)field<int>(p,off+4)=timers[i];
@@ -372,7 +380,7 @@ int64_t enemy(void* p) {
         int st=config.stage-1,start=NativeTimelineFrame(config.stage,starts[st]);
         if(timelineBefore>=start && timelineBefore<start+lengths[st])
             for(int i=0;i<256;++i)if((field<uint8_t>(p,8+i*0x10b0+0xbc)&0x80)&&(field<uint8_t>(p,8+i*0x10b0+0xbd)&8)){
-                mem<int>(Rva::TimelineFrame)=std::max(timelineBefore,start+waits[st]);break;
+                mem<int>(Simulation().TimelineFrame)=std::max(timelineBefore,start+waits[st]);break;
             }
     }
     if(trace!=INVALID_HANDLE_VALUE){auto tick=simulationTick;
@@ -382,7 +390,7 @@ int64_t enemy(void* p) {
           hash=hash*1099511628211ULL^uint64_t(field<int>(p,off+0x234));
           hash=hash*1099511628211ULL^uint64_t(field<int>(p,off+4));
           hash=hash*1099511628211ULL^uint64_t(field<int16_t>(p,off+0x80));}}
-        char line[256];auto length=sprintf_s(line,"%u,%llu,%u,%u,%d,%d,%d,%llu\n",tick,hash,mem<uint16_t>(Rva::RandomSeed),mem<uint32_t>(Rva::RandomCount),mem<int8_t>(Rva::Lives),mem<int8_t>(Rva::Bombs),mem<int32_t>(Rva::StageGraze),mem<uint64_t>(Rva::Score));
+        char line[256];auto length=sprintf_s(line,"%u,%llu,%u,%u,%d,%d,%d,%llu\n",tick,hash,mem<uint16_t>(Simulation().RandomSeed),mem<uint32_t>(Simulation().RandomCount),mem<int8_t>(Simulation().Lives),mem<int8_t>(Simulation().Bombs),mem<int32_t>(Simulation().StageGraze),mem<uint64_t>(Simulation().Score));
         DWORD written;WriteFile(trace,line,DWORD(length),&written,nullptr);
       }}
     ++simulationTick;return result;
@@ -390,10 +398,10 @@ int64_t enemy(void* p) {
 void finalPhase(void* enemyObject,void* instr) {
     auto age=field<int>(enemyObject,4);
     if(active&&config.enabled&&config.stage==7&&config.section==THPrac::TH06::TH06_ST7_END_S10&&config.phase==1)field<int>(enemyObject,4)=7200;
-    originalFinal(enemyObject,instr);field<int>(enemyObject,4)=age;
+    callbacks().finalPhase(enemyObject,instr);field<int>(enemyObject,4)=age;
 }
 void transition(void* menuObject,int origin,int mode) {
-    if(origin==0x16 && field<uint8_t>(menuObject,0x168d1) && !field<uint8_t>(menuObject,0x168d3)) {
+    if(origin==0x16 && field<uint8_t>(menuObject,Rva::menu.practice) && !field<uint8_t>(menuObject,Rva::menu.spellPractice)) {
         selectedDifficulty=std::clamp(MenuDifficulty(),0,3);
         practiceMenu=menuObject;practiceTransitionMode=mode;OpenPractice();return;
     }
@@ -401,7 +409,7 @@ void transition(void* menuObject,int origin,int mode) {
 }
 int64_t playBgm(void* supervisor,const char* path) {
     if(initializingPractice && bossBgm(config)) {
-        auto stageData=mem<uintptr_t>(Rva::StageData);
+        auto stageData=mem<uintptr_t>(Simulation().StageData);
         if(stageData)path=reinterpret_cast<const char*>(stageData+0x310);
     }
     return originalBgm(supervisor,path);
@@ -423,12 +431,12 @@ int64_t menu(void* p) {
             selectParameters();
             armed=requested.enabled!=0;
             confirmNativePractice=true;
-            mem<int>(Rva::Stage)=requested.stage-1;
+            mem<int>(Rva::sessionDescriptor ? Rva::HostStage : Simulation().Stage)=requested.stage-1;
             originalTransition(p,0x16,practiceTransitionMode);
-        } else field<int>(p,0x9638)=0;
+        } else field<int>(p,Rva::menu.timer)=0;
         return 1;
     }
-    if(confirmNativePractice && field<int>(p,0x168b0)==0x18 && field<int>(p,0x9638)>14) {
+    if(confirmNativePractice && field<int>(p,Rva::menu.state)==Rva::menu.confirmState && field<int>(p,Rva::menu.timer)>14) {
         confirmNativePractice=false;
         auto input=mem<uint16_t>(Rva::Input),previous=mem<uint16_t>(Rva::PreviousInput);
         mem<uint16_t>(Rva::Input)=0x100;mem<uint16_t>(Rva::PreviousInput)=0;
@@ -436,7 +444,7 @@ int64_t menu(void* p) {
         mem<uint16_t>(Rva::Input)=input;mem<uint16_t>(Rva::PreviousInput)=previous;
         return result;
     }
-    if(field<int>(p,0x168b0)==3) {
+    if(field<int>(p,Rva::menu.state)==3) {
         armed=false;confirmNativePractice=false;
         active=false;retryPending=false;
         if(speedOwned){speed(originalFps);speedOwned=false;}
@@ -467,16 +475,32 @@ DWORD WINAPI start(void*) {
     auto build=identifyBuild(executablePath());
     if(build==GameBuild::Unsupported) {status.error=1;message(L"游戏版本不匹配：当前 EXE 尚未适配");sync();return 3;}
     if(build==GameBuild::Steam25306795)Rva::UseSteam25306795();
+    if(build==GameBuild::Steam27253772)Rva::UseSteam27253772();
     if(MH_Initialize()!=MH_OK) {status.error=2;message(L"初始化钩子失败");sync();return 4;}
     struct Hook {uintptr_t rva;void* target;void** original;};
-    Hook hooks[]={{Rva::GameInit,(void*)init,(void**)&originalInit},{Rva::GameUpdate,(void*)update,(void**)&originalUpdate},
-      {Rva::PlayerUpdate,(void*)player,(void**)&originalPlayer},{Rva::EnemyUpdate,(void*)enemy,(void**)&originalEnemy},
-      {Rva::EclUpdate,(void*)ecl,(void**)&originalEcl},{Rva::FinalSpellRage,(void*)finalPhase,(void**)&originalFinal},
-      {Rva::MenuUpdate,(void*)menu,(void**)&originalMenu},{Rva::MenuTransition,(void*)transition,(void**)&originalTransition},
+    Hook hostHooks[]={{Rva::MenuUpdate,(void*)menu,(void**)&originalMenu},
+      {Rva::MenuTransition,(void*)transition,(void**)&originalTransition},
       {Rva::PlayBgm,(void*)playBgm,(void**)&originalBgm},
       {Rva::ResultInit,(void*)resultInit,(void**)&originalResultInit},
-      {Rva::WriteFile,(void*)writeFile,(void**)&originalWrite},{Rva::SupervisorUpdate,(void*)supervisor,(void**)&originalSupervisor}};
-    if(launchOptions.practice)for(auto& h:hooks)if(MH_CreateHook((void*)(base+h.rva),h.target,h.original)!=MH_OK){
+      {Rva::WriteFile,(void*)writeFile,(void**)&originalWrite},
+      {Rva::SupervisorUpdate,(void*)supervisor,(void**)&originalSupervisor}};
+    auto install=[&](auto& hooks) {
+        for(auto& h:hooks)
+            if(MH_CreateHook((void*)(base+h.rva),h.target,h.original)!=MH_OK)return false;
+        return true;
+    };
+    auto installSimulation=[&](const Rva::SimulationLayout& sim, SimulationCallbacks& original) {
+        Hook hooks[]={{sim.GameInit,(void*)init,(void**)&original.init},
+          {sim.GameUpdate,(void*)update,(void**)&original.update},
+          {sim.PlayerUpdate,(void*)player,(void**)&original.player},
+          {sim.EnemyUpdate,(void*)enemy,(void**)&original.enemy},
+          {sim.EclUpdate,(void*)ecl,(void**)&original.ecl},
+          {sim.FinalSpellRage,(void*)finalPhase,(void**)&original.finalPhase}};
+        return install(hooks);
+    };
+    if(launchOptions.practice && (!install(hostHooks) ||
+        !installSimulation(Rva::currentSimulation,currentCallbacks) ||
+        (Rva::sessionDescriptor && !installSimulation(Rva::replaySimulation10F,replayCallbacks10F)))) {
         MH_Uninitialize();status.error=3;message(L"创建钩子失败，未应用补丁");sync();return 5;}
     if(launchOptions.lowLatency && MH_CreateHook((void*)(base+Rva::CalcChain),(void*)calc,(void**)&originalCalc)!=MH_OK){
         MH_Uninitialize();status.error=3;message(L"创建显示钩子失败，未应用补丁");sync();return 5;}
@@ -493,10 +517,13 @@ BOOL WINAPI DllMain(HINSTANCE instance,DWORD reason,LPVOID) {
 }
 
 namespace THPrac::TH06NC {
-int MenuStage(){return mem<int>(Rva::Stage);}
-int MenuDifficulty(){return mem<int>(Rva::Difficulty);}
+int MenuStage(){return mem<int>(Rva::sessionDescriptor ? Rva::HostStage : Simulation().Stage);}
+int MenuDifficulty(){return mem<int>(Rva::sessionDescriptor ? Rva::HostDifficulty : Simulation().Difficulty);}
 int NativeRank(int difficulty){return mem<int>(Rva::NativeRanks+sizeof(int)*std::clamp(difficulty,0,4));}
-int MenuShot(){return mem<uint8_t>(Rva::Character)*2+mem<uint8_t>(Rva::Shot);}
+int GameShot(){return mem<uint8_t>(Simulation().Character)*2+mem<uint8_t>(Simulation().Shot);}
+int MenuShot(){
+    return Rva::sessionDescriptor ? mem<int>(Rva::HostCharacter)*2+mem<int>(Rva::HostShot) : GameShot();
+}
 bool PracticeActive(){return active && mem<int>(Rva::CurrentState)==2 && mem<int>(Rva::NextState)==2;}
 uint32_t PracticeFlags(){return playback?config.flags:requested.flags;}
 int PracticeLanguage(){return language.load(std::memory_order_relaxed);}

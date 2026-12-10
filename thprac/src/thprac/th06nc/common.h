@@ -10,7 +10,8 @@
 constexpr uint32_t Magic = 0x4e435031, Protocol = 10, ReplayProtocol = 7;
 constexpr wchar_t ExpectedHash[] = L"07850c8c6e469c0e82c13423e6d0d096a88d693455bdacacbb44c0aa3bcce473";
 constexpr wchar_t Steam25306795Hash[] = L"48630a42a2eb6762d0db2a7e0d151203efbe67220fef7d2f9d0d51857928ac82";
-enum class GameBuild { Unsupported, Original, Steam25306795 };
+constexpr wchar_t Steam27253772Hash[] = L"ef36252b990b9b4a402f7e1730758b3af0e924b7ed21f14c2df726987534c90d";
+enum class GameBuild { Unsupported, Original, Steam25306795, Steam27253772 };
 enum Flags : uint32_t { Invincible=1, InfiniteLives=2, InfiniteBombs=4, InfinitePower=8,
     TimeLock=16, AutoBomb=32, CustomRank=64, KeepBgm=128 };
 struct Settings {
@@ -61,6 +62,7 @@ inline GameBuild identifyBuild(const std::wstring& path) {
           for(auto c:digest){value+=hex[c>>4];value+=hex[c&15];}
           if(value==ExpectedHash)build=GameBuild::Original;
           else if(value==Steam25306795Hash)build=GameBuild::Steam25306795;
+          else if(value==Steam27253772Hash)build=GameBuild::Steam27253772;
         }
     }
     if(hash)BCryptDestroyHash(hash); if(algorithm)BCryptCloseAlgorithmProvider(algorithm,0); CloseHandle(file);return build;

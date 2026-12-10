@@ -395,7 +395,7 @@
             }
             break;
         case THPrac::TH06::TH06_ST6_MID2:
-            shot = MenuShot();
+            shot = GameShot();
             if (shot > 1)
                 shot = 1099;
             else if (!shot)

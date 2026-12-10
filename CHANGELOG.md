@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.2 — 2026-12-10
+
+- Support Steam th06nc build 27253772 in the launcher and practice module, including the updated Practice Start menu and stage 5 script.
+- Select the matching simulation when the game plays an older replay. The thprac replay sidecar format remains v7.
+
 ## 1.1.1 — 2026-09-27
 
 - Support Steam th06nc build 25306795 with a separate address layout while retaining original 1.03 support.

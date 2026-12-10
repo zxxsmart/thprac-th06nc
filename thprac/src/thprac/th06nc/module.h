@@ -5,10 +5,14 @@
 #include <Windows.h>
 namespace THPrac::TH06NC {
 extern uintptr_t imageBase;
+inline const Rva::SimulationLayout& Simulation() {
+    return Rva::UsesReplaySimulation10F(imageBase) ? Rva::replaySimulation10F : Rva::currentSimulation;
+}
 extern THPracParam thPracParam;
 int MenuStage();
 int MenuDifficulty();
 int MenuShot();
+int GameShot();
 int NativeRank(int difficulty);
 int PracticeLanguage();
 bool InstallOverlay(bool lowLatency = false);

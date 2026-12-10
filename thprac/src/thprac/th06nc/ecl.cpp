@@ -41,7 +41,7 @@ public:
         SetPos(value.first);return *this<<value.second;
     }
     bool Apply() {
-        auto script=*reinterpret_cast<unsigned char**>(imageBase+Rva::EclFile);
+        auto script=*reinterpret_cast<unsigned char**>(imageBase+Simulation().EclFile);
         if(!script)return false;
         int stage=thPracParam.stage+1;
         struct Translated { unsigned char* dest; std::vector<unsigned char> bytes; };
@@ -118,7 +118,7 @@ bool ApplyEcl() {
     ECLHelper ecl;
     try {
         if(thPracParam.stage<0||thPracParam.stage>6)return false;
-        auto script=*reinterpret_cast<const unsigned char**>(imageBase+Rva::EclFile);
+        auto script=*reinterpret_cast<const unsigned char**>(imageBase+Simulation().EclFile);
         auto guard=scriptGuards[thPracParam.stage];
         if(!script)return false;
         MEMORY_BASIC_INFORMATION memory{};
@@ -126,7 +126,10 @@ bool ApplyEcl() {
            script+guard.size>static_cast<unsigned char*>(memory.BaseAddress)+memory.RegionSize)return false;
         uint64_t hash=14695981039346656037ULL;
         for(size_t i=0;i<guard.size;++i)hash=(hash^script[i])*1099511628211ULL;
-        if(hash!=guard.digest)return false;
+        // The current simulation changed one operand at offset 0x6794 in stage 5.
+        const bool updatedStage5 = Rva::sessionDescriptor && !Rva::UsesReplaySimulation10F(imageBase)
+            && thPracParam.stage == 4 && hash == 0x939af970a7cef10bULL;
+        if(hash!=guard.digest && !updatedStage5)return false;
         if(thPracParam.section>=10000) {
             int portion=thPracParam.section%100;
             if(portion<1||portion>PortionCounts[thPracParam.stage]||thPracParam.section/100!=101+thPracParam.stage)return false;
@@ -142,7 +145,7 @@ bool ApplyEcl() {
             ecl.Native(0x3436,109,12,false,entries[thPracParam.section-FragileWing]);
         } else if(thPracParam.section)THPatch(ecl,static_cast<th_sections_t>(thPracParam.section));
         if(!ecl.Apply())return false;
-        *reinterpret_cast<int*>(imageBase+Rva::TimelineFrame)=warpedFrame;
+        *reinterpret_cast<int*>(imageBase+Simulation().TimelineFrame)=warpedFrame;
         return true;
     } catch(...) {return false;}
 }

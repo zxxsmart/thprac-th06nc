@@ -392,6 +392,11 @@ constexpr const THGameVersion gGameVersions[] = {
         .gameId = ID_TH06NC,
         .exeInfo = { .timeStamp = 1788754577, .textSize = 2878464 },
         .oepCode = { 0xc209, 0x6aae, 0x00ab, 0x4442, 0x0d45, 0x82c5, 0xae6f, 0xb632, 0xb6b6, 0x8686 }
+    },
+    {
+        .gameId = ID_TH06NC,
+        .exeInfo = { .timeStamp = 1796804827, .textSize = 3403264 },
+        .oepCode = { 0xc209, 0x6aae, 0x38ab, 0x4442, 0x0d45, 0x82c5, 0xae6f, 0xb632, 0xb6b6, 0x8686 }
     }
 };
 
@@ -429,6 +434,7 @@ static_assert(gGameVersions[VER_TH19_V1_10C].gameId == ID_TH19);
 static_assert(gGameVersions[VER_TH19_V1_00A].initFunc == TH19_v1_00a_Init);
 static_assert(gGameVersions[VER_TH19_V1_10C].initFunc == TH19_v1_10c_Init);
 static_assert(gGameVersions[VER_TH20].gameId == ID_TH20);
+static_assert(gGameVersions[VER_TH06NC_STEAM_27253772].gameId == ID_TH06NC);
 
 const unsigned int gGameVersionsCount = elementsof(gGameVersions);
 
