@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.3 — 2026-12-19
+
+- Support Steam th06nc build 27438036 in the launcher and practice module.
+
 ## 1.1.2 — 2026-12-10
 
 - Support Steam th06nc build 27253772 in the launcher and practice module, including the updated Practice Start menu and stage 5 script.
